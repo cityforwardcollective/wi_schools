@@ -267,9 +267,15 @@ library(RSQLite)
     select(school_name, agency_type, county, milwaukee_indicator,
            city, locale_description)
   
-  with_last <- left_join(max_sy |> 
-              select(-c(milwaukee_indicator, city, locale_description)),
-            ly_mke)
+  with_last <- max_sy |>
+    left_join(ly_mke |> rename(mi_ly = milwaukee_indicator,
+                               city_ly = city,
+                               locale_ly = locale_description)) |>
+    mutate(use_ly = is.na(city) & !is.na(mi_ly),
+           milwaukee_indicator = if_else(use_ly, mi_ly, milwaukee_indicator),
+           city = if_else(use_ly, city_ly, city),
+           locale_description = if_else(use_ly, locale_ly, locale_description)) |>
+    select(-c(use_ly, mi_ly, city_ly, locale_ly))
   
   schools <- anti_join(schools,
                        with_last |> 
