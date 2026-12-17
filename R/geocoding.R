@@ -10,8 +10,11 @@ library(wisconsink12)
 
 files <- list.files("imports/school_dirs")
 
-# just most recent year
-do_files <- files[which(str_detect(files, "20250708"))]
+# directory exports to include, by the date stamp in the file names.
+# Each export becomes one school year in the geocodes table
+# (20250708 = 2025-26, 20261216 = 2026-27). Add new exports here.
+dir_dates <- c("20250708", "20261216")
+do_files <- files[which(str_detect(files, paste(dir_dates, collapse = "|")))]
 
 dirs <- map_df(do_files, function(f) {
   # construct file name
@@ -22,13 +25,15 @@ dirs <- map_df(do_files, function(f) {
     ymd()
   
   if (month(date_f) < 7) {
-    school_year <- glue("{year(date_f)-1}-{year(date_f)-2000}")
+    school_year <- glue("{year(date_f)-1}-{year(date_f )-2000}")
   } else {
     school_year <- glue("{year(date_f)}-{year(date_f)+1-2000}")
   }
   
   
-  d <- read_csv(fn, name_repair = janitor::make_clean_names) |> 
+  # read everything as text so files from different years bind cleanly
+  d <- read_csv(fn, name_repair = janitor::make_clean_names,
+                col_types = cols(.default = col_character())) |> 
     mutate(school_year = school_year,
            # note that I haven't geocoded with this corrected for Private school
            # coding, I fixed it after the fact.
@@ -50,11 +55,39 @@ added <- dirs |>
   mutate(address2 = paste(address, city, state, sep = ", ") |> 
            paste(zip))
 
-gc <- added |> 
+# main.R reads this file to build the geocodes table
+# (the "2023-24" in the name is historical). It holds one row per
+# school per school year, for the directory exports listed above.
+geo_file <- "imports/wi_schools_geocoded_2023-24.rda"
+
+clean_types <- function(x) {
+  x |>
+    mutate(across(c(school_year, dpi_true_id, zip), as.character))
+}
+
+prev <- read_rds(geo_file) |>
+  clean_types()
+
+# addresses that already have coordinates are not geocoded again
+located <- prev |>
+  filter(!is.na(lat)) |>
+  distinct(address2, .keep_all = TRUE) |>
+  select(address2, lat, long)
+
+to_geocode <- added |>
+  distinct(address2) |>
+  anti_join(located, by = "address2")
+
+nrow(to_geocode)
+
+gc_new <- to_geocode |>
   geocode(address = address2,
           method = "arcgis")
 
-gc |>
+all_located <- bind_rows(located, gc_new)
+
+geo_out <- added |>
+  left_join(all_located, by = "address2") |>
   select(school_year,
          dpi_true_id,
          lat,
@@ -64,7 +97,19 @@ gc |>
          phone_number,
          website_url,
          email) |>
-  saveRDS("imports/wi_schools_geocoded_2023-24.rda")
+  clean_types()
+
+# one row per school per school year
+stopifnot(!any(duplicated(geo_out[c("school_year", "dpi_true_id")])))
+
+count(geo_out, school_year)
+
+# schools that could not be geocoded
+geo_out |>
+  filter(is.na(lat)) |>
+  select(school_year, dpi_true_id, address2)
+
+saveRDS(geo_out, geo_file)
 
 
 # OLD CODE
