@@ -80,9 +80,15 @@ to_geocode <- added |>
 
 nrow(to_geocode)
 
-gc_new <- to_geocode |>
-  geocode(address = address2,
-          method = "arcgis")
+# geocode() errors on an empty table, so skip it when every address
+# already has coordinates
+if (nrow(to_geocode) > 0) {
+  gc_new <- to_geocode |>
+    geocode(address = address2,
+            method = "arcgis")
+} else {
+  gc_new <- tibble(address2 = character(), lat = numeric(), long = numeric())
+}
 
 all_located <- bind_rows(located, gc_new)
 
@@ -98,6 +104,43 @@ geo_out <- added |>
          website_url,
          email) |>
   clean_types()
+
+# ---- fill gaps from the nearest year ----------------------------------------
+# A school can be missing from one year's directory export: it opened after
+# the export was pulled, or its ID changed between exports (Rocketship Stellar
+# is 8027_8136 in the July 2025 export and 8002_8136 on its 2025-26 report
+# card). For any school with coordinates in one year but not another, copy the
+# row from the nearest year (the later year when two are equally near).
+# Filled rows are marked in `filled_from`. This assumes the school was at the
+# same address in that neighboring year.
+
+start_year <- function(x) as.integer(str_sub(x, 1, 4))
+
+have <- geo_out |>
+  filter(!is.na(lat))
+
+need <- expand_grid(school_year = unique(geo_out$school_year),
+                    dpi_true_id = unique(geo_out$dpi_true_id)) |>
+  anti_join(have, by = c("school_year", "dpi_true_id"))
+
+filled <- need |>
+  inner_join(have |> rename(filled_from = school_year),
+             by = "dpi_true_id", relationship = "many-to-many") |>
+  mutate(years_apart = abs(start_year(school_year) - start_year(filled_from))) |>
+  group_by(school_year, dpi_true_id) |>
+  arrange(years_apart, desc(filled_from), .by_group = TRUE) |>
+  slice(1) |>
+  ungroup() |>
+  select(all_of(names(geo_out)), filled_from)
+
+geo_out <- geo_out |>
+  anti_join(filled, by = c("school_year", "dpi_true_id")) |>
+  mutate(filled_from = NA_character_) |>
+  bind_rows(filled) |>
+  arrange(school_year, dpi_true_id)
+
+# rows filled from another year, by year
+filled |> count(school_year, filled_from)
 
 # one row per school per school year
 stopifnot(!any(duplicated(geo_out[c("school_year", "dpi_true_id")])))
